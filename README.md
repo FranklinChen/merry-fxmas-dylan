@@ -5,18 +5,37 @@
 
 Say "Merry Christmas" 25 times, using a syntactic macro in Dylan.
 
-The countdown is not produced by a loop. `repeat-greeting` is a recursive
-Dylan macro that expands a list of literal tokens at compile time into that
-many straight-line calls, so all 25 greetings exist in the generated code
-before the program runs.
+There is no loop. The whole countdown is this one line:
+
+```dylan
+repeat-greeting(stream, 2 5);
+```
+
+While the program is being compiled, the `repeat-greeting` macro reads the
+digits `2 5` and replaces that line with 25 separate calls:
+
+```
+greet(stream, 25);
+greet(stream, 24);
+...
+greet(stream, 1);
+```
+
+So when the program runs, it only has to print:
 
 ```
 Merry Christmas Bill 25!
 Merry Christmas Bill 24!
 ...
-Merry Christmas Bill 2!
 Merry Christmas Bill 1!
 ```
+
+The interesting part is that Dylan macros can only match and rearrange code.
+They cannot do arithmetic, so how does one count down from 25?
+
+**[The tutorial](docs/tutorial.md) answers that from scratch**, in six short
+steps with predictions and exercises. It assumes no Dylan. The rest of this page
+is reference.
 
 ## Installing Open Dylan
 
@@ -39,11 +58,14 @@ manager.
 $ make          # deft update && deft build --all
 $ make run      # print the 25 greetings
 $ make test     # run the test suite
+$ make check    # check the binary, the expansion, and rejected calls
+$ make tutorial # compile and run every example in the tutorial
+$ make lint     # shellcheck and actionlint (both required)
+$ make ci       # lint, test, check, and tutorial: everything CI runs
 $ make clean    # remove everything generated
-$ make ci       # test plus actionlint on the workflow (requires actionlint)
 ```
 
-Every target is a thin delegation to `deft`, so you can drive it directly:
+To drive `deft` directly:
 
 ```
 $ deft update             # install dependencies, generate registry/
@@ -52,28 +74,20 @@ $ ./_build/bin/merry-fxmas-app
 $ deft test
 ```
 
+Beware that `deft build` exits 0 even when compilation fails. `make build`
+deletes the old binaries first and then insists on new ones.
+
 The first build takes a while, because it compiles the Open Dylan runtime
 libraries into the local `_build` directory.
 
 ## Continuous integration
 
-The `build-and-test` workflow runs on every push and on pull requests to
-`main`, on `ubuntu-latest` and `macos-latest`. Current pins, checked
-2026-11-19:
+The [`build-and-test` workflow](.github/workflows/build-and-test.yml) runs on
+every push and on pull requests to `main`. It runs `make test check tutorial` on
+Linux and macOS, and `make lint` in a separate job. `make ci` does the same locally.
 
-- `actions/checkout` floats on `v7`, the tag whose release is `v7.0.1`.
-- `dylan-lang/install-opendylan` is pinned to `v3.4.0`, with the compiler
-  itself pinned to `v2026.2.0`, so an Open Dylan upgrade is a deliberate edit
-  instead of an upstream default change.
-- `actionlint` `v1.7.12` is installed from the release tarball and its
-  sha256 is verified before the binary runs, rather than piping a script to a
-  shell.
-
-The build job does not trust `deft build`'s exit status: it asserts that the
-real executables were produced, runs the application binary and checks its
-first and last lines, then runs the Testworks suite. A separate `lint-workflow`
-job lints the workflow itself with `actionlint`, which also shellchecks the
-`run:` blocks. `make ci` reproduces the local part of the same pipeline.
+The compiler, the actions, and `actionlint` are pinned in the workflow file, so
+an upgrade is a deliberate edit.
 
 ## Layout
 
@@ -82,7 +96,7 @@ target type.
 
 | Path | Library | Target | Role |
 | --- | --- | --- | --- |
-| `src/lib/` | `merry-fxmas` | dll | The macro, `greet`, `write-greetings` |
+| `src/lib/` | `merry-fxmas` | dll | `repeat-greeting`, `write-greetings` |
 | `src/app/` | `merry-fxmas-app` | executable | `main`, writes to standard output |
 | `src/tests/` | `merry-fxmas-test-suite` | executable | Testworks suite |
 
@@ -117,116 +131,90 @@ the greetings are testable: the original 2012 version expanded directly to
 
 ## How the macro works
 
-`repeat-greeting` has a main rule and one auxiliary rule set:
+This is a summary for someone about to edit the macro. To learn how it works,
+read [the tutorial](docs/tutorial.md).
 
-```dylan
-define macro repeat-greeting
-  { repeat-greeting(?stream:expression, ?greetings) }
-    => { begin
-           let greeting-stream = ?stream;
-           ?greetings
-         end }
+The macro counts in unary. The number read so far is a **tally**, a run of
+`+ 1` marks, and four macros pass it along:
 
-greetings:
-  { }               => { }
-  { ?n:token, ... } => { greet(greeting-stream, ?n); ... }
-end macro;
-```
+| Macro | Job |
+| --- | --- |
+| `repeat-greeting` | Public entry. Binds the stream, starts with an empty tally |
+| `read-numeral` | For each digit, repeats the tally ten times, then adds the digit |
+| `add-digit` | Adds a digit as marks: `3` is one mark plus `2`, down to `0` |
+| `count-down` | Emits one `greet` per mark, removing a mark each time |
 
-The main rule fires once: it binds the stream expression and hands the
-remaining comma-separated tokens to the `greetings` rule set. An empty list
-expands to nothing; a non-empty list expands to one `greet` call followed by
-`...`, the recursive expansion of the rest.
+For `repeat-greeting(stream, 1 2)`:
 
 ```mermaid
-graph LR
-    A["repeat-greeting(stream, 3, 2, 1)"]
-    B["let greeting-stream = stream;<br/>greetings(3, 2, 1)"]
-    C["greet(greeting-stream, 3);<br/>greetings(2, 1)"]
-    D["greet(greeting-stream, 3);<br/>greet(greeting-stream, 2);<br/>greetings(1)"]
-    E["greet(greeting-stream, 3);<br/>greet(greeting-stream, 2);<br/>greet(greeting-stream, 1);"]
+graph TD
+    A["repeat-greeting(stream, 1 2)"]
+    B["read-numeral(out [ ] 1 2)"]
+    C["read-numeral(out [+ 1] 2)"]
+    D["read-numeral(out [twelve marks])"]
+    E["count-down(out, twelve marks)"]
+    F["greet(out, 1 + 1 + ... + 1);<br/>count-down(out, eleven marks)"]
+    G["greet(out, 12);<br/>greet(out, 11);<br/>...<br/>greet(out, 1);"]
 
-    A -->|main rule| B
-    B -->|"?n:token, ..."| C
-    C -->|"?n:token, ..."| D
-    D -->|"?n:token, ..."| E
+    A -->|"bind the stream once"| B
+    B -->|"0 * 10 + 1"| C
+    C -->|"1 * 10 + 2"| D
+    D -->|"no digits left"| E
+    E -->|"one mark, one greeting"| F
+    F -->|"compiler folds the sums"| G
 ```
 
-### Why `greeting-stream` is not a pattern variable
+The tally is also code: with its first `+ 1` replaced by `1`, it is the sum
+`1 + 1 + ... + 1`, whose value is the position. The compiler folds that to a
+constant, so no addition is left at run time.
 
-This is the detail to know before editing the macro.
+Details to know before editing it:
 
-Auxiliary rule sets **cannot see the main rule's pattern variables**. Inside
-the `greetings` rules, `?stream` is out of scope, so the stream cannot be
-threaded down through the recursion as a pattern variable.
+- **Digits are separate tokens.** A macro can match a token but cannot look
+  inside one, and `25` is one token. Writing `25`, a non-digit, or no numeral
+  at all is a compile error.
+- **The tally is in brackets** because it can be empty. Separating the parts
+  with semicolons instead failed to match empty parts in Open Dylan 2026.2.
+- **The stream is evaluated once.** `repeat-greeting` binds it with `let` and
+  passes on the variable, not the expression. Hygiene keeps that variable from
+  colliding with anything at the call site.
+- **Compile time grows steeply.** Greeting *n* is written as *n* ones before
+  folding. On an Apple silicon Mac, a client asking for 250 greetings compiled
+  in 3 seconds and one asking for 500 took 30; 999 had not finished after 60.
 
-What auxiliary rules *can* see is an identifier the main rule's template
-introduces, because every template in one macro definition shares a single
-hygienic lexical environment. So the main rule binds a plain, non-`?`
-identifier with `let`, and the auxiliary rules refer to it by that bare name.
-Hygiene keeps the binding invisible to the caller, so it cannot capture or
-collide with anything at the call site.
+## What cannot go wrong, and what still can
 
-This is not a local invention. Open Dylan's own `with-ops-in-aux` macro, in
-`sources/harp/core-harp/harp-macros.dylan`, uses the same technique: its main
-rule writes `let inst-set = ?instruction-set;` and its `names-as-calls`
-auxiliary rule then refers to the bare `inst-set`.
+`greet` takes any integer, but it is private, and only `count-down` calls it,
+always with `1` or more. Clients can still use the macro, because hygiene
+resolves `greet` where the macro was defined.
 
-A useful consequence: the stream expression is evaluated **exactly once**, no
-matter how many greetings are generated. Threading it through a recursive call
-of the main macro instead would re-evaluate it per greeting.
+A `limited(<integer>, min: 1)` parameter would not give the same guarantee: Open
+Dylan 2026.2 compiles `greet(stream, 0)` against one without a warning, and the
+call fails only when run.
 
-The token list is comma-separated because the sequence pattern is written
-`{ ?n:token, ... }`. The 2012 version used whitespace separation with
-`{ repeat-greeting(?n:token ...) }`. Both are valid Dylan; the comma form is
-what Open Dylan's own macros use, for instance `update-op`'s
-`{ ?key:token, ?val:expression, ... }`.
-
-## Types, and two deliberate absences
-
-`<countdown>` is `limited(<integer>, min: 1)`, and `greet` takes one. A
-greeting at position zero or a negative position is unrepresentable rather
-than merely discouraged, so `greet` contains no range check and no caller can
-forget one. Every greeting funnels through `greet`, so the invariant is
-enforced in one place.
-
-**There is no test that `greet` rejects position 0.** The type carries that
-invariant, so a test for it would be a runtime guard for something the
-compiler already refuses.
-
-**There is no upper bound on `<countdown>`.** Symmetry argues for one, but name
-a wrong value the type still permits and ask what would notice:
-`greet(stream, 1000000)` prints a greeting for position one million and nothing
-downstream cares, since no array is indexed and no buffer sized. A `max` tied
-to the countdown length would also conflate "a valid greeting position" with
-"a position in this particular 25-long countdown", coupling a general type to
-one caller. The `min` bound is different in kind: zero and negative positions
-are meaningless for any countdown.
-
-Relatedly, the library exports no greeting-count constant. The literal token
-list in `write-greetings` is the single source of truth for the length; a
-hand-written count beside a hand-written list is two encodings of one fact
-with nothing keeping them in agreement. The test suite declares its own
-expected count, which makes it a genuine independent expectation.
+What remains is the choice of numeral: `2 6` is a valid countdown, just not
+the one wanted. `write-greetings` is the only place in the library that states
+the length, and the tests state their own expectation of it.
 
 ## Testing
 
-The suite uses [Testworks](https://github.com/dylan-lang/testworks) and
-captures output with `with-output-to-string`.
+The unit tests use [Testworks](https://github.com/dylan-lang/testworks). They
+cover every digit, place value, zero, the production countdown, and the single
+evaluation of the stream. Expected text is built without `format`, so a
+formatting bug cannot appear on both sides of an assertion.
 
-`expected-countdown` builds the expected text with `write` and
-`integer-to-string`, deliberately **not** with `format`. Sharing the
-implementation's formatting call would let a formatting bug appear on both
-sides of the assertion and the test would pass anyway.
+Unit tests see only output, and a run-time loop would print the same thing.
+`scripts/check-artifacts.sh` (`make check`) covers what they cannot:
 
-The macro is tested on short lists as well as through the production
-25-element call. The short list is deliberately unsorted (`1, 7, 4`): it proves
-in one assertion that multiple tokens expand, that they expand in argument
-order, and that the macro imposes no order of its own. A descending list such
-as `3, 2, 1` would not distinguish those. A separate test counts how many
-times the stream expression is evaluated with a closure, so the
-exactly-once binding the macro relies on is pinned down by a test, not only by
-the README.
+1. The real binary prints exactly the 25 expected lines.
+2. The calls that should be compile errors are, and a valid one is not.
+3. In the compiler's intermediate code (`dylan-compiler -dfm`),
+   `write-greetings` is 25 calls on the constants 25 to 1, and nothing else is
+   called. Replacing the macro with a loop fails here.
+
+The tutorial is tested too. `scripts/run-tutorial.sh` (`make tutorial`) compiles
+its examples, compares their output with the output shown, and confirms that the
+examples said not to compile do not.
 
 ## License
 

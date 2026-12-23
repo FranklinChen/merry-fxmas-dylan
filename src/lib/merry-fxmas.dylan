@@ -3,60 +3,89 @@ Synopsis: A recursive syntactic macro that expands to a countdown of greetings.
 Author: Franklin Chen
 Copyright: (c) 2012-2026 Franklin Chen
 
-// A greeting's position in the countdown.
-//
-// Positions start at 1, so zero and negative positions are not merely
-// discouraged, they cannot be constructed. `greet` therefore needs no
-// range check and no caller can forget to make one.
-define constant <countdown> = limited(<integer>, min: 1);
-
 // Write a single greeting to `stream`.
 //
-// Every greeting in the library funnels through this one function, so the
-// countdown-position invariant is enforced in exactly one place rather than
-// once per call site.
+// Private to this library. Only `count-down` below calls it, and only with a
+// position of the form 1 + 1 + ..., so no caller passes zero or less. Macro hygiene lets a client's expansion call it all the same.
 define function greet
-    (stream :: <stream>, n :: <countdown>) => ()
-  format(stream, "Merry Christmas Bill %d!\n", n);
+    (stream :: <stream>, position :: <integer>) => ()
+  format(stream, "Merry Christmas Bill %d!\n", position);
 end function;
 
-// The demonstration piece: a recursive syntactic macro.
+// The demonstration piece (docs/tutorial.md builds it step by step): write a countdown whose length is given as a
+// decimal numeral, one digit per token.
 //
-// The main rule evaluates the stream expression exactly once and binds it to
-// `greeting-stream`; the `greetings` auxiliary rule set then consumes one
-// token per recursive step.
+//   repeat-greeting(stream, 2 5);    // Bill 25 down to Bill 1
 //
-// `greeting-stream` is a plain identifier rather than a pattern variable
-// because auxiliary rules cannot see the main rule's pattern variables. That
-// is the one thing to understand before editing this macro, and it is
-// explained in full, with the upstream precedent, in the README.
+// The digits are separate tokens because a macro can match a token but cannot
+// look inside one: 25 is a single token, and is a syntax error here.
+//
+// The stream expression is evaluated exactly once. Requiring ?first makes an
+// empty numeral a syntax error rather than a silent countdown from zero.
 define macro repeat-greeting
-  { repeat-greeting(?stream:expression, ?greetings) }
+  { repeat-greeting(?stream:expression, ?first:token ?rest:*) }
     => { begin
            let greeting-stream = ?stream;
-           ?greetings
+           read-numeral(greeting-stream [] ?first ?rest)
          end }
-
-greetings:
-  { }
-    => { }
-  { ?n:token, ... }
-    => { greet(greeting-stream, ?n); ... }
 end macro;
 
-// Write the traditional countdown, descending to 1.
+// Private helpers. Each takes the output stream's name, then the tally.
 //
-// The literal token list below is the macro's input and is expanded at compile
-// time into that many straight-line `greet` calls; there is no loop here.
+// The tally is the number read so far, in unary: 3 is `+ 1 + 1 + 1`. The
+// brackets delimit it, which keeps an empty tally unambiguous. (Delimiting
+// with semicolons does not work: Open Dylan 2026.2 mismatches empty sections.)
+
+// Read digits left to right: value = value * 10 + digit.
+define macro read-numeral
+  { read-numeral(?out:name [?tally:*]) }
+    => { count-down(?out ?tally) }
+  { read-numeral(?out:name [?tally:*] ?digits:*) }
+    => { add-digit(?out
+                     [?tally ?tally ?tally ?tally ?tally
+                      ?tally ?tally ?tally ?tally ?tally]
+                     ?digits) }
+end macro;
+
+// Add the leading digit to the tally, one mark at a time: each digit is one
+// mark more than the digit below it. Any token other than a digit matches no
+// rule, which fails the build.
+define macro add-digit
+  { add-digit(?out:name [?tally:*] 0 ?rest:*) }
+    => { read-numeral(?out [?tally] ?rest) }
+  { add-digit(?out:name [?tally:*] 1 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 0 ?rest) }
+  { add-digit(?out:name [?tally:*] 2 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 1 ?rest) }
+  { add-digit(?out:name [?tally:*] 3 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 2 ?rest) }
+  { add-digit(?out:name [?tally:*] 4 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 3 ?rest) }
+  { add-digit(?out:name [?tally:*] 5 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 4 ?rest) }
+  { add-digit(?out:name [?tally:*] 6 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 5 ?rest) }
+  { add-digit(?out:name [?tally:*] 7 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 6 ?rest) }
+  { add-digit(?out:name [?tally:*] 8 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 7 ?rest) }
+  { add-digit(?out:name [?tally:*] 9 ?rest:*) }
+    => { add-digit(?out [?tally + 1] 8 ?rest) }
+end macro;
+
+// Emit one greeting per mark. Writing `1` in place of the first `+ 1` turns
+// the tally into the expression `1 + 1 + ...`, which is the position itself
+// and which the compiler folds to a constant.
+define macro count-down
+  { count-down(?out:name) }
+    => { }
+  { count-down(?out:name + 1 ?fewer:*) }
+    => { greet(?out, 1 ?fewer); count-down(?out ?fewer) }
+end macro;
+
+// Write the traditional countdown, 25 descending to 1.
 //
-// That list is the single source of truth for how many greetings there are.
-// The library deliberately exports no `$greeting-count` constant: a hand
-// written count sitting beside a hand written list is two encodings of one
-// fact that nothing keeps in agreement. The test suite states its own expected
-// count instead, so a change to this list fails a test rather than silently
-// contradicting a constant.
+// The numeral is the only statement of the length in this library.
 define function write-greetings (stream :: <stream>) => ()
-  repeat-greeting(stream,
-                  25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13,
-                  12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+  repeat-greeting(stream, 2 5);
 end function;

@@ -20,10 +20,10 @@ end library;
 //
 // `repeat-greeting` is public because the macro is the thing this project
 // exists to demonstrate: a caller who wants a countdown of their own needs it.
+// `greet` is not public. It takes a bare integer, so exporting it would let a
+// caller write a greeting for position 0.
 define module merry-fxmas
   create
-    <countdown>,
-    greet,
     write-greetings,
     repeat-greeting;
 end module;

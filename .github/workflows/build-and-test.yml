@@ -45,63 +45,28 @@ jobs:
       # Pin the action itself to an exact release; its floating major is known
       # to lag the releases it fronts. Pin the compiler with `tag` too, so an
       # upgrade is a deliberate edit instead of a surprise upstream default.
-      # Current pins: install-opendylan v3.4.0, Open Dylan v2026.2.0.
+      # All pins in this file were last checked on 2026-12-22.
       - uses: dylan-lang/install-opendylan@v3.4.0
         with:
           tag: v2026.2.0
 
-      - name: Install dependencies and generate the registry
-        run: deft update
+      # The Makefile holds the build's real gates (`deft build` alone exits 0
+      # on failure), so CI runs its targets instead of repeating them.
+      # One invocation, so the shared `build` prerequisite runs once.
+      - name: Build, test, and check
+        run: make test check tutorial
 
-      # `deft build` exits 0 even when the compiler fails and emits no
-      # binaries (verified against deft v0.13.0), so its exit status is not a
-      # gate on its own. Assert the artifacts it was supposed to produce
-      # actually exist.
-      - name: Build all libraries
-        run: |
-          deft build --all
-          for binary in merry-fxmas-app merry-fxmas-test-suite; do
-            if [ ! -x "_build/bin/$binary" ]; then
-              echo "deft build reported success but _build/bin/$binary is missing" >&2
-              exit 1
-            fi
-          done
-
-      # Building is not enough: a macro that expands to the wrong calls still
-      # compiles. This runs the real linked binary, which also covers the app
-      # layer (main, *standard-output*, force-output, exit status) that the
-      # library test suite never touches.
-      - name: Run the application
-        run: |
-          # Keep the output in a shell variable so nothing is left behind in
-          # the workspace, even when an assertion fails.
-          app_output=$(./_build/bin/merry-fxmas-app)
-          # Check content, not just quantity: 25 lines of anything would pass
-          # a bare line count.
-          if [ "$(printf '%s\n' "$app_output" | head -n 1)" != "Merry Christmas Bill 25!" ]; then
-            echo "Unexpected first greeting" >&2
-            exit 1
-          fi
-          if [ "$(printf '%s\n' "$app_output" | tail -n 1)" != "Merry Christmas Bill 1!" ]; then
-            echo "Unexpected last greeting" >&2
-            exit 1
-          fi
-          printf '%s\n' "$app_output"
-
-      - name: Run the test suite
-        run: deft test
-
-  # Kept a separate job: linting the workflow does not need a Dylan toolchain,
-  # and it must run even when the build matrix fails.
+  # Kept a separate job: linting does not need a Dylan toolchain, and it
+  # must run even when the build matrix fails.
   lint-workflow:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 
-      # actionlint also runs shellcheck over the `run:` blocks above, which is
-      # the project's shell-script gate. Install the exact release tarball and
-      # verify its sha256 before executing it; do not curl-and-run a script.
+      # shellcheck is preinstalled on the runner; actionlint is not. Install
+      # the exact release tarball and verify its sha256 before executing it; do
+      # not curl-and-run a script.
       - name: Install actionlint
         env:
           ACTIONLINT_VERSION: 1.7.12
@@ -111,7 +76,9 @@ jobs:
           curl -fSLo "$archive" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
           echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check
-          tar -xzf "$archive" actionlint
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Lint the workflow
-        run: ./actionlint -color
+      - name: Lint the scripts and the workflow
+        run: make lint
